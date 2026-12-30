@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google" content="notranslate">
+<title>القرآن الكريم</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0f5e63">
+<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f7f6;--ink:#122b2a;--line:#c9dbd8;--accent:#0f5e63;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#0d2224;--ink:#e6f0ee;--line:#27474a;--accent:#7cc7bd}}
+body{margin:0 auto;max-width:700px;padding:16px;background:var(--bg);color:var(--ink);font-family:Tajawal,sans-serif}
+h1,h2{color:var(--accent);text-align:center}
+button{font:inherit;color:inherit;background:none;border:0;border-bottom:1px solid var(--line);padding:14px 4px;cursor:pointer}
+#list button{display:block;width:100%;text-align:right;font-size:1.2rem}
+#text{font-family:'Amiri Quran',serif;font-size:1.7rem;line-height:2.6;text-align:justify}
+.hide{color:transparent;border-bottom:2px dotted var(--line)}
+.miss{color:#c0392b}
+.next{background:var(--line);border-radius:6px}
+#bar{position:sticky;bottom:0;background:var(--bg);display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:10px 0}
+#bar button{border:1px solid var(--accent);border-radius:8px;padding:12px 16px}
+#heard{width:100%;text-align:center;margin:0}
+.num{color:var(--accent);font-size:1.1rem}
+</style>
+</head>
+<body>
+<h1>القرآن الكريم</h1>
+<p id="msg" role="status"></p>
+<div id="home">
+  <button id="resume" hidden></button>
+  <div id="list"></div>
+</div>
+<div id="reader" hidden>
+  <button id="back">رجوع للفهرس</button>
+  <h2 id="name"></h2>
+  <div id="text"></div>
+  <div id="bar">
+    <p id="heard" role="status"></p>
+    <button id="hideBtn">ابدأ التسميع</button>
+    <button id="mic" hidden>🎤 تكلّم</button>
+    <button id="help" hidden>ساعدني</button>
+  </div>
+</div>
+<script>
+const API = 'https://api.alquran.cloud/v1/surah';
+const $ = id => document.getElementById(id);
+
+async function get(url) {
+  $('msg').textContent = 'جارٍ التحميل...';
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error();
+    const data = (await r.json()).data;
+    $('msg').textContent = '';
+    return data;
+  } catch (e) {
+    $('msg').textContent = 'تعذر التحميل. تأكد من الإنترنت ثم أعد فتح الصفحة.';
+  }
+}
+
+function showResume() {
+  let last;
+  try { last = JSON.parse(localStorage.getItem('last')); } catch (e) {}
+  if (!last) return;
+  $('resume').textContent = 'تابع القراءة: ' + last.name;
+  $('resume').onclick = () => openSurah(last.number);
+  $('resume').hidden = false;
+}
+
+async function openSurah(n) {
+  const s = await get(API + '/' + n + '/quran-simple');
+  if (!s) return;
+  $('name').textContent = s.name;
+  $('text').replaceChildren(...s.ayahs.map(a => {
+    const span = document.createElement('span');
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = ' ﴿' + a.numberInSurah.toLocaleString('ar-EG') + '﴾ ';
+    a.text.trim().split(/\s+/).forEach(t => {
+      const w = document.createElement('span');
+      w.textContent = t;
+      if (norm(t)) w.className = 'w';
+      span.append(w, ' ');
+    });
+    span.append(num);
+    return span;
+  }));
+  stopTest();
+  $('home').hidden = true;
+  $('reader').hidden = false;
+  scrollTo(0, 0);
+  try { localStorage.setItem('last', JSON.stringify({number: n, name: s.name})); } catch (e) {}
+}
+
+const norm = t => t.replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+  .replace(/[أإآٱ]/g, 'ا').replace(/ى|ئ/g, 'ي').replace(/ة/g, 'ه').replace(/ؤ/g, 'و')
+  .replace(/[^\u0621-\u064A]/g, '');
+
+// يقبل فرق حرف واحد في الكلمات الطويلة
+function same(a, b) {
+  if (a === b) return true;
+  if (b.length < 4 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
+}
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let words = [], pos = 0, mistakes = 0, rec = null, listening = false;
+
+function mark() {
+  words.forEach(w => w.classList.remove('next'));
+  if (pos < words.length) {
+    words[pos].classList.add('next');
+    words[pos].scrollIntoView({block: 'center'});
+  } else if (words.length) {
+    stopMic();
+    $('heard').textContent = 'انتهيت. مواضع الخطأ: ' + mistakes.toLocaleString('ar-EG');
+  }
+}
+
+function reveal(missed) {
+  const w = words[pos++];
+  w.classList.remove('hide');
+  if (missed) { w.classList.add('miss'); mistakes++; }
+}
+
+function check(text) {
+  for (const h of text.split(/\s+/).map(norm).filter(Boolean)) {
+    if (pos >= words.length) break;
+    const k = [0, 1, 2].find(i => words[pos + i] && same(h, norm(words[pos + i].textContent)));
+    if (k === undefined) {
+      $('heard').textContent = 'أعد الكلمة. سمعت: ' + h;
+      break;
+    }
+    for (let i = 0; i < k; i++) reveal(true);
+    reveal(false);
+    $('heard').textContent = k ? 'تخطيت كلمة، وهي بالأحمر' : '';
+  }
+  mark();
+}
+
+function stopMic() {
+  listening = false;
+  if (rec) rec.abort();
+  $('mic').textContent = '🎤 تكلّم';
+}
+
+function startMic() {
+  if (!SR) { $('heard').textContent = 'المايك لا يعمل في هذا المتصفح. استخدم Chrome.'; return; }
+  rec = new SR();
+  rec.lang = 'ar-SA';
+  rec.onresult = e => check(e.results[e.results.length - 1][0].transcript);
+  rec.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    listening = false;
+    $('heard').textContent = e.error === 'not-allowed' ? 'اسمح للموقع باستخدام المايك' : 'تعذر سماعك. تأكد من الإنترنت.';
+  };
+  const r = rec;
+  r.onend = () => {
+    if (r !== rec) return;
+    if (listening) r.start(); else $('mic').textContent = '🎤 تكلّم';
+  };
+  listening = true;
+  r.start();
+  $('mic').textContent = 'إيقاف المايك';
+}
+
+function stopTest() {
+  stopMic();
+  words.forEach(w => w.classList.remove('hide', 'next', 'miss'));
+  words = [];
+  $('heard').textContent = '';
+  $('hideBtn').textContent = 'ابدأ التسميع';
+  $('mic').hidden = $('help').hidden = true;
+}
+
+$('hideBtn').onclick = () => {
+  if (words.length) return stopTest();
+  words = [...document.querySelectorAll('.w')];
+  words.forEach(w => w.classList.add('hide'));
+  pos = mistakes = 0;
+  $('hideBtn').textContent = 'إظهار الآيات';
+  $('mic').hidden = $('help').hidden = false;
+  mark();
+};
+$('mic').onclick = () => listening ? stopMic() : startMic();
+$('help').onclick = () => { if (pos < words.length) { reveal(true); mark(); } };
+
+$('back').onclick = () => {
+  stopTest();
+  $('reader').hidden = true;
+  $('home').hidden = false;
+  showResume();
+};
+
+(async () => {
+  showResume();
+  const surahs = await get(API);
+  if (!surahs) return;
+  $('list').replaceChildren(...surahs.map(s => {
+    const b = document.createElement('button');
+    b.textContent = s.number.toLocaleString('ar-EG') + '. ' + s.name;
+    b.onclick = () => openSurah(s.number);
+    return b;
+  }));
+})();
+</script>
+</body>
+</html>
