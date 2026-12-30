@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google" content="notranslate">
 <title>القرآن الكريم</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0f5e63">
 <link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#f3f7f6;--ink:#122b2a;--line:#c9dbd8;--accent:#0f5e63;color-scheme:light dark}
@@ -20,6 +23,8 @@ button{font:inherit;color:inherit;background:none;border:0;border-bottom:1px sol
 #bar{position:sticky;bottom:0;background:var(--bg);display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:10px 0}
 #bar button{border:1px solid var(--accent);border-radius:8px;padding:12px 16px}
 #heard{width:100%;text-align:center;margin:0}
+#search{display:flex;gap:8px}
+#q{flex:1;font:inherit;font-size:1.1rem;padding:12px;border:1px solid var(--accent);border-radius:8px;background:var(--bg);color:var(--ink)}
 .num{color:var(--accent);font-size:1.1rem}
 </style>
 </head>
@@ -28,6 +33,7 @@ button{font:inherit;color:inherit;background:none;border:0;border-bottom:1px sol
 <p id="msg" role="status"></p>
 <div id="home">
   <button id="resume" hidden></button>
+  <div id="search"><input id="q" placeholder="اكتب اسم السورة"><button id="voice" aria-label="ابحث بالصوت">🎤</button></div>
   <div id="list"></div>
 </div>
 <div id="reader" hidden>
@@ -39,6 +45,7 @@ button{font:inherit;color:inherit;background:none;border:0;border-bottom:1px sol
     <button id="hideBtn">ابدأ التسميع</button>
     <button id="mic" hidden>🎤 تكلّم</button>
     <button id="help" hidden>ساعدني</button>
+    <button id="listen" hidden>🔊 اسمع الشيخ الحصري</button>
   </div>
 </div>
 <script>
@@ -80,6 +87,7 @@ async function openSurah(n) {
       const w = document.createElement('span');
       w.textContent = t;
       if (norm(t)) w.className = 'w';
+      w.dataset.a = a.number;
       span.append(w, ' ');
     });
     span.append(num);
@@ -106,7 +114,7 @@ function same(a, b) {
 }
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let words = [], pos = 0, mistakes = 0, rec = null, listening = false;
+let tries = 0, player = new Audio(), words = [], pos = 0, mistakes = 0, rec = null, listening = false;
 
 function mark() {
   words.forEach(w => w.classList.remove('next'));
@@ -119,7 +127,19 @@ function mark() {
   }
 }
 
+// يشغّل الآية بصوت الشيخ، ويوقف المايك حتى لا يسمعه
+function playAyah() {
+  const w = words[Math.min(pos, words.length - 1)];
+  if (!w) return;
+  const resume = listening;
+  stopMic();
+  player.src = 'https://cdn.islamic.network/quran/audio/128/ar.husary/' + w.dataset.a + '.mp3';
+  player.onended = () => { if (resume && words.length) startMic(); };
+  player.play().catch(() => { $('heard').textContent = 'تعذر تشغيل الصوت. اضغط زر الشيخ.'; });
+}
+
 function reveal(missed) {
+  tries = 0;
   const w = words[pos++];
   w.classList.remove('hide');
   if (missed) { w.classList.add('miss'); mistakes++; }
@@ -131,6 +151,7 @@ function check(text) {
     const k = [0, 1, 2].find(i => words[pos + i] && same(h, norm(words[pos + i].textContent)));
     if (k === undefined) {
       $('heard').textContent = 'أعد الكلمة. سمعت: ' + h;
+      if (++tries >= 2) { tries = 0; playAyah(); }
       break;
     }
     for (let i = 0; i < k; i++) reveal(true);
@@ -168,11 +189,14 @@ function startMic() {
 
 function stopTest() {
   stopMic();
+  player.onended = null;
+  player.pause();
+  tries = 0;
   words.forEach(w => w.classList.remove('hide', 'next', 'miss'));
   words = [];
   $('heard').textContent = '';
   $('hideBtn').textContent = 'ابدأ التسميع';
-  $('mic').hidden = $('help').hidden = true;
+  $('mic').hidden = $('help').hidden = $('listen').hidden = true;
 }
 
 $('hideBtn').onclick = () => {
@@ -181,10 +205,30 @@ $('hideBtn').onclick = () => {
   words.forEach(w => w.classList.add('hide'));
   pos = mistakes = 0;
   $('hideBtn').textContent = 'إظهار الآيات';
-  $('mic').hidden = $('help').hidden = false;
+  $('mic').hidden = $('help').hidden = $('listen').hidden = false;
   mark();
 };
-$('mic').onclick = () => listening ? stopMic() : startMic();
+$('mic').onclick = () => { player.pause(); listening ? stopMic() : startMic(); };
+$('listen').onclick = playAyah;
+
+function filter() {
+  const q = norm($('q').value.replace(/سور[ةه]/g, ''));
+  for (const b of $('list').children) b.hidden = !norm(b.textContent).replace(/^سوره/, '').includes(q);
+}
+$('q').oninput = filter;
+$('voice').onclick = () => {
+  if (!SR) { $('msg').textContent = 'المايك لا يعمل في هذا المتصفح. استخدم Chrome.'; return; }
+  const r = new SR();
+  r.lang = 'ar-SA';
+  r.onresult = e => {
+    $('q').value = e.results[0][0].transcript.replace(/سور[ةه]\s*/g, '');
+    filter();
+    $('msg').textContent = '';
+  };
+  r.onerror = () => { $('msg').textContent = 'ما سمعتك. اضغط المايك وأعد.'; };
+  $('msg').textContent = 'تكلّم، قل اسم السورة';
+  r.start();
+};
 $('help').onclick = () => { if (pos < words.length) { reveal(true); mark(); } };
 
 $('back').onclick = () => {
