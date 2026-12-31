@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>سمّعني</title>
+<style>
+:root{color-scheme:light;--bg:#f3f7f6;--card:#fff;--ink:#14302b;--accent:#0f6b5c;--on:#fff;--bad:#b3261e;--hide:#d5e3df}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1d1a;--card:#172925;--ink:#e6f1ee;--accent:#5cc2ae;--on:#08201b;--bad:#ff8a80;--hide:#2c443e}}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;padding:16px 16px 120px}
+h1{margin:0 0 12px;font-size:1.4rem}
+select,button{font:inherit;border-radius:10px;border:1px solid var(--hide);padding:12px;background:var(--card);color:var(--ink)}
+#list button{display:block;width:100%;text-align:right;margin-top:6px}
+#text.read .w{color:var(--ink);background:none}
+[hidden]{display:none!important}
+select,#q{width:100%;box-sizing:border-box}
+#q{font:inherit;padding:12px;margin:8px 0;border-radius:10px;border:1px solid var(--hide);background:var(--card);color:var(--ink)}
+#results button{display:block;width:100%;text-align:right;margin-top:6px}
+#text{font-family:"Amiri Quran","Noto Naskh Arabic",serif;font-size:1.8rem;line-height:2.4;background:var(--card);border-radius:14px;padding:16px;margin-top:12px}
+.w{color:transparent;background:var(--hide);border-radius:6px;margin:0 2px}
+.ok{color:var(--ink);background:none}
+.no{color:var(--bad);background:none;text-decoration:underline}
+.n{font-size:1rem;color:var(--accent);margin:0 4px}
+footer{position:fixed;bottom:0;left:0;right:0;background:var(--card);padding:12px 16px;display:flex;gap:8px}
+#mic{flex:1;background:var(--accent);color:var(--on);border:0}
+#msg{min-height:1.5em;margin:10px 0 0}
+</style>
+</head>
+<body>
+<h1>سمّعني</h1>
+<select hidden id="sura" aria-label="السورة"></select>
+<input id="q" type="search" placeholder="ابحث عن كلمة أو آية">
+<label><input id="all" type="checkbox"> بكل القرآن</label> <button id="find">بحث</button>
+<div id="results"></div>
+<p id="msg" role="status">عم نحمّل السور…</p>
+<div id="list"></div>
+<div id="text" hidden></div>
+<footer hidden>
+<button id="back">رجوع</button>
+<button id="mode">قراءة</button>
+<button id="mic" disabled>ابدأ التسميع</button>
+<button id="show">اكشف الكلمة</button>
+<button id="reset">من الأول</button>
+</footer>
+<script>
+const $=id=>document.getElementById(id);
+const API="https://api.alquran.cloud/v1/";
+let words=[],state=[],base=0,rec=null,on=false,fails={},quran=null;
+const player=new Audio();
+const norm=s=>s.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g,"")
+ .replace(/[أإآٱ]/g,"ا").replace(/ى/g,"ي").replace(/ة/g,"ه").replace(/ؤ/g,"و").replace(/ئ/g,"ي")
+ .replace(/[^\u0621-\u064A ]/g,"").trim();
+
+async function get(path){
+  const r=await fetch(API+path);
+  if(!r.ok) throw 0;
+  return (await r.json()).data;
+}
+// القرآن كامل: بيتنزّل أول مرة وبيتخزّن على الموبايل
+async function all(){
+  if(quran) return quran;
+  try{quran=JSON.parse(localStorage.getItem("quran1"))}catch(e){}
+  if(!quran){
+    quran=(await get("quran/quran-simple")).surahs.map(x=>({number:x.number,name:x.name,ayahs:x.ayahs.map(a=>({text:a.text,numberInSurah:a.numberInSurah}))}));
+    try{localStorage.setItem("quran1",JSON.stringify(quran))}catch(e){}
+  }
+  return quran;
+}
+async function init(){
+  try{
+    (await all()).forEach(x=>{
+      $("sura").add(new Option(x.name,x.number));
+      const b=document.createElement("button");
+      b.textContent=x.number+". "+x.name;
+      b.onclick=()=>{$("sura").value=x.number;load()};
+      $("list").append(b);
+    });
+    $("msg").textContent="اختار سورة.";
+  }catch(e){$("msg").textContent="ما قدرنا ننزّل القرآن. تأكد من الإنترنت وحدّث الصفحة."}
+}
+function view(sura){
+  $("list").hidden=sura;$("text").hidden=!sura;document.querySelector("footer").hidden=!sura;
+}
+window.onpopstate=()=>{loadId++;stop();view(false);$("msg").textContent="اختار سورة."};
+let loadId=0;
+async function load(){
+  stop();
+  if(!history.state) history.pushState(1,"");
+  view(true);scrollTo(0,0);
+  const id=++loadId,n=+$("sura").value;
+  words=[];state=[];base=0;fails={};$("text").textContent="";$("mic").disabled=true;
+  $("msg").textContent="عم نحمّل السورة…";
+  try{
+    const d=(await all())[n-1];
+    if(id!==loadId) return;
+    d.ayahs.forEach(a=>{
+      let pos=1;
+      let w=a.text.trim().split(/\s+/).filter(x=>norm(x));
+      if(a.numberInSurah===1&&n!==1&&n!==9&&norm(w[0])==="بسم") w=w.slice(4);
+      w.forEach(x=>{
+        const el=document.createElement("span");
+        el.textContent=x;el.className="w";
+        $("text").append(el," ");
+        words.push({el,key:norm(x),ayah:a.numberInSurah,
+          audio:"https://audio.qurancdn.com/wbw/"+[n,a.numberInSurah,pos].map(v=>String(v).padStart(3,"0")).join("_")+".mp3"});
+        state.push("");
+        if(!["يا","ها"].includes(norm(x))) pos++;
+      });
+      const num=document.createElement("span");
+      num.className="n";num.textContent="﴿"+a.numberInSurah.toLocaleString("ar-EG")+"﴾";
+      $("text").append(num," ");
+    });
+    $("mic").disabled=false;
+    $("msg").textContent="اضغط «ابدأ التسميع» واقرأ غيب.";
+  }catch(e){$("msg").textContent="ما تحمّلت السورة. اختارها مرة تانية."}
+}
+function mark(i,v){state[i]=v;words[i].el.className="w "+v}
+// منمشي كلمة كلمة؛ أول غلط منوقف ومنسمّعك الكلمة
+function check(said,final){
+  let p=base;
+  for(let k=0;k<said.length&&p<words.length;k++){
+    const x=said[k];
+    if(x===words[p].key){mark(p,"ok");p++;continue}
+    if((p>0&&x===words[p-1].key)||(p>1&&x===words[p-2].key)) continue;
+    if(!final&&k===said.length-1) break;
+    base=p;wrong(p);return;
+  }
+  if(final) base=p;
+  if(p===words.length){stop();$("msg").textContent="خلصت السورة، الله يفتح عليك."}
+}
+function wrong(i){
+  mark(i,"no");words[i].el.scrollIntoView({block:"center"});
+  fails[i]=(fails[i]||0)+1;
+  if(rec){rec.abort();rec=null}
+  let times=fails[i]>1?2:1;
+  const back=()=>{player.onended=null;if(on&&!rec) listen()};
+  player.src=words[i].audio;
+  player.onended=()=>{if(--times>0){player.currentTime=0;player.play()}else back()};
+  player.play().catch(()=>{$("msg").textContent="ما قدرنا نشغّل صوت الكلمة.";back()});
+}
+async function find(){
+  const q=norm($("q").value),box=$("results");
+  box.textContent="";
+  if(!q) return;
+  box.textContent="عم نبحث…";
+  try{
+    await all();
+    const list=$("all").checked?quran:[quran[$("sura").value-1]];
+    const found=[];
+    list.forEach(su=>su.ayahs.forEach(a=>{if(norm(a.text).includes(q)) found.push([su,a])}));
+    box.textContent=found.length?"النتائج: "+found.length+(found.length>30?" (أول 30)":""):"ما لقينا شي.";
+    found.slice(0,30).forEach(([su,a])=>{
+      const b=document.createElement("button");
+      b.textContent=su.name+" ("+a.numberInSurah+"): "+a.text;
+      b.onclick=async()=>{
+        box.textContent="";$("sura").value=su.number;
+        await load();
+        const i=words.findIndex(w=>w.ayah===a.numberInSurah);
+        if(i<0) return;
+        for(let x=0;x<i;x++) mark(x,"ok");
+        base=i;words[i].el.scrollIntoView({block:"center"});
+      };
+      box.append(b);
+    });
+  }catch(e){box.textContent="البحث ما اشتغل. تأكد من الإنترنت وجرّب مرة تانية."}
+}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function listen(){
+  const r=rec=new SR();
+  r.lang="ar-SA";r.interimResults=true;
+  r.onresult=e=>{
+    if(r!==rec) return;
+    const res=e.results[e.results.length-1];
+    check(norm(res[0].transcript).split(/\s+/).filter(Boolean),res.isFinal);
+  };
+  r.onerror=e=>{
+    if(e.error==="no-speech"||e.error==="aborted") return;
+    stop();
+    $("msg").textContent=e.error==="not-allowed"?"اسمح للمايك من إعدادات المتصفح وجرّب مرة تانية.":"التعرّف على الصوت وقف ("+e.error+"). تأكد من الإنترنت.";
+  };
+  r.onend=()=>{if(on&&r===rec) listen()};
+  r.start();
+}
+function stop(){
+  on=false;
+  player.onended=null;player.pause();
+  if(rec){rec.abort();rec=null}
+  $("mic").textContent="ابدأ التسميع";
+}
+$("mic").onclick=()=>{
+  if(on){stop();return}
+  if(!SR){$("msg").textContent="هالمتصفح ما بيدعم التعرّف على الصوت. افتح الصفحة بـ Chrome.";return}
+  on=true;$("mic").textContent="وقّف";$("msg").textContent="عم اسمعك…";listen();
+};
+$("show").onclick=()=>{
+  if(base<words.length){mark(base,"ok");base++}
+};
+$("reset").onclick=load;
+$("back").onclick=()=>history.back();
+$("mode").onclick=()=>{const r=$("text").classList.toggle("read");$("mode").textContent=r?"تسميع":"قراءة";if(r)stop()};
+$("mic").addEventListener("click",()=>{if(on){$("text").classList.remove("read");$("mode").textContent="قراءة"}});
+$("sura").onchange=load;
+$("find").onclick=find;
+$("q").onkeydown=e=>{if(e.key==="Enter") find()};
+init();
+</script>
+</body>
+</html>
